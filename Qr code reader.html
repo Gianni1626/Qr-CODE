@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QR Scanner</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Rajdhani:wght@300;500;700&display=swap');
+
+:root {
+–bg:       #0a0b0d;
+–panel:    #111318;
+–border:   #1e2228;
+–accent:   #00e5ff;
+–accent2:  #ff6b00;
+–text:     #c8cdd6;
+–dim:      #4a5060;
+–success:  #00ff88;
+–error:    #ff3355;
+–scan-line: rgba(0,229,255,0.08);
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+background: var(–bg);
+color: var(–text);
+font-family: ‘Rajdhani’, sans-serif;
+min-height: 100vh;
+display: flex;
+flex-direction: column;
+align-items: center;
+justify-content: flex-start;
+padding: 20px;
+overflow-x: hidden;
+}
+
+/* Noise overlay */
+body::before {
+content: ‘’;
+position: fixed;
+inset: 0;
+background-image: url(“data:image/svg+xml,%3Csvg viewBox=‘0 0 256 256’ xmlns=‘http://www.w3.org/2000/svg’%3E%3Cfilter id=‘n’%3E%3CfeTurbulence type=‘fractalNoise’ baseFrequency=‘0.9’ numOctaves=‘4’ stitchTiles=‘stitch’/%3E%3C/filter%3E%3Crect width=‘100%25’ height=‘100%25’ filter=‘url(%23n)’ opacity=‘0.04’/%3E%3C/svg%3E”);
+pointer-events: none;
+z-index: 999;
+opacity: 0.4;
+}
+
+header {
+width: 100%;
+max-width: 600px;
+display: flex;
+align-items: center;
+gap: 16px;
+margin-bottom: 24px;
+padding-bottom: 16px;
+border-bottom: 1px solid var(–border);
+}
+
+.logo {
+width: 36px;
+height: 36px;
+position: relative;
+flex-shrink: 0;
+}
+
+.logo svg { width: 100%; height: 100%; }
+
+h1 {
+font-size: 1.6rem;
+font-weight: 700;
+letter-spacing: 0.12em;
+text-transform: uppercase;
+color: #fff;
+}
+
+h1 span { color: var(–accent); }
+
+.subtitle {
+font-family: ‘Share Tech Mono’, monospace;
+font-size: 0.65rem;
+color: var(–dim);
+letter-spacing: 0.15em;
+margin-top: 2px;
+}
+
+/* Camera viewport */
+.viewport-wrapper {
+width: 100%;
+max-width: 600px;
+position: relative;
+background: #000;
+border: 1px solid var(–border);
+overflow: hidden;
+aspect-ratio: 4/3;
+}
+
+.viewport-wrapper::before,
+.viewport-wrapper::after {
+content: ‘’;
+position: absolute;
+z-index: 10;
+pointer-events: none;
+}
+
+/* Scan line animation */
+.viewport-wrapper::before {
+top: 0; left: 0; right: 0;
+height: 3px;
+background: linear-gradient(90deg, transparent, var(–accent), transparent);
+animation: scanline 2.5s ease-in-out infinite;
+opacity: 0;
+}
+
+.viewport-wrapper.active::before { opacity: 1; }
+
+@keyframes scanline {
+0%   { top: 0%;   opacity: 0; }
+5%   { opacity: 1; }
+95%  { opacity: 1; }
+100% { top: 100%; opacity: 0; }
+}
+
+/* Grid overlay */
+.viewport-wrapper::after {
+inset: 0;
+background-image:
+linear-gradient(var(–scan-line) 1px, transparent 1px),
+linear-gradient(90deg, var(–scan-line) 1px, transparent 1px);
+background-size: 40px 40px;
+z-index: 5;
+}
+
+video {
+width: 100%;
+height: 100%;
+object-fit: cover;
+display: block;
+}
+
+canvas#preview {
+position: absolute;
+inset: 0;
+width: 100%;
+height: 100%;
+display: none;
+}
+
+/* Corner brackets */
+.corners {
+position: absolute;
+inset: 0;
+z-index: 15;
+pointer-events: none;
+}
+
+.corner {
+position: absolute;
+width: 28px;
+height: 28px;
+border-color: var(–accent);
+border-style: solid;
+transition: border-color 0.3s;
+}
+
+.corner.tl { top: 16px; left: 16px;  border-width: 2px 0 0 2px; }
+.corner.tr { top: 16px; right: 16px; border-width: 2px 2px 0 0; }
+.corner.bl { bottom: 16px; left: 16px;  border-width: 0 0 2px 2px; }
+.corner.br { bottom: 16px; right: 16px; border-width: 0 2px 2px 0; }
+
+.found .corner { border-color: var(–success); }
+
+/* Center target */
+.target {
+position: absolute;
+top: 50%; left: 50%;
+transform: translate(-50%, -50%);
+width: 160px; height: 160px;
+border: 1px solid rgba(0,229,255,0.25);
+z-index: 12;
+pointer-events: none;
+}
+
+/* Placeholder */
+.placeholder {
+position: absolute;
+inset: 0;
+display: flex;
+flex-direction: column;
+align-items: center;
+justify-content: center;
+gap: 12px;
+background: var(–panel);
+z-index: 20;
+transition: opacity 0.4s;
+}
+
+.placeholder.hidden { opacity: 0; pointer-events: none; }
+
+.placeholder svg { opacity: 0.15; }
+
+.placeholder p {
+font-family: ‘Share Tech Mono’, monospace;
+font-size: 0.75rem;
+color: var(–dim);
+letter-spacing: 0.1em;
+text-align: center;
+}
+
+/* Controls */
+.controls {
+width: 100%;
+max-width: 600px;
+display: flex;
+gap: 10px;
+margin-top: 12px;
+}
+
+button {
+flex: 1;
+padding: 12px 20px;
+font-family: ‘Rajdhani’, sans-serif;
+font-size: 0.9rem;
+font-weight: 700;
+letter-spacing: 0.12em;
+text-transform: uppercase;
+border: 1px solid var(–border);
+background: var(–panel);
+color: var(–text);
+cursor: pointer;
+transition: all 0.2s;
+position: relative;
+overflow: hidden;
+}
+
+button::before {
+content: ‘’;
+position: absolute;
+inset: 0;
+background: var(–accent);
+opacity: 0;
+transition: opacity 0.2s;
+}
+
+button:hover::before { opacity: 0.08; }
+
+button.primary {
+border-color: var(–accent);
+color: var(–accent);
+}
+
+button.danger {
+border-color: var(–error);
+color: var(–error);
+}
+
+button:disabled {
+opacity: 0.35;
+cursor: not-allowed;
+}
+
+/* Camera select */
+.cam-select-wrap {
+width: 100%;
+max-width: 600px;
+margin-top: 8px;
+display: none;
+}
+
+.cam-select-wrap.visible { display: block; }
+
+select {
+width: 100%;
+padding: 10px 14px;
+background: var(–panel);
+border: 1px solid var(–border);
+color: var(–text);
+font-family: ‘Share Tech Mono’, monospace;
+font-size: 0.75rem;
+letter-spacing: 0.05em;
+cursor: pointer;
+appearance: none;
+background-image: url(“data:image/svg+xml,%3Csvg xmlns=‘http://www.w3.org/2000/svg’ width=‘12’ height=‘8’ viewBox=‘0 0 12 8’%3E%3Cpath d=‘M1 1l5 5 5-5’ stroke=’%2300e5ff’ stroke-width=‘1.5’ fill=‘none’/%3E%3C/svg%3E”);
+background-repeat: no-repeat;
+background-position: right 14px center;
+}
+
+/* Status bar */
+.status-bar {
+width: 100%;
+max-width: 600px;
+margin-top: 10px;
+padding: 8px 14px;
+background: var(–panel);
+border: 1px solid var(–border);
+display: flex;
+align-items: center;
+gap: 10px;
+}
+
+.status-dot {
+width: 7px; height: 7px;
+border-radius: 50%;
+background: var(–dim);
+flex-shrink: 0;
+transition: background 0.3s;
+}
+
+.status-dot.active  { background: var(–accent);  box-shadow: 0 0 6px var(–accent); animation: pulse 1.5s infinite; }
+.status-dot.success { background: var(–success); box-shadow: 0 0 6px var(–success); }
+.status-dot.error   { background: var(–error);   box-shadow: 0 0 6px var(–error); }
+
+@keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:0.4; } }
+
+.status-text {
+font-family: ‘Share Tech Mono’, monospace;
+font-size: 0.72rem;
+color: var(–dim);
+letter-spacing: 0.08em;
+}
+
+/* Result panel */
+.result-panel {
+width: 100%;
+max-width: 600px;
+margin-top: 12px;
+border: 1px solid var(–border);
+background: var(–panel);
+overflow: hidden;
+display: none;
+}
+
+.result-panel.visible { display: block; }
+
+.result-header {
+padding: 8px 14px;
+background: rgba(0,229,255,0.06);
+border-bottom: 1px solid var(–border);
+display: flex;
+align-items: center;
+justify-content: space-between;
+}
+
+.result-label {
+font-family: ‘Share Tech Mono’, monospace;
+font-size: 0.65rem;
+color: var(–accent);
+letter-spacing: 0.15em;
+text-transform: uppercase;
+}
+
+.result-count {
+font-family: ‘Share Tech Mono’, monospace;
+font-size: 0.65rem;
+color: var(–dim);
+}
+
+.result-list {
+max-height: 220px;
+overflow-y: auto;
+scrollbar-width: thin;
+scrollbar-color: var(–border) transparent;
+}
+
+.result-item {
+padding: 10px 14px;
+border-bottom: 1px solid var(–border);
+display: flex;
+align-items: flex-start;
+gap: 12px;
+animation: slideIn 0.25s ease;
+}
+
+@keyframes slideIn {
+from { opacity: 0; transform: translateX(-8px); }
+to   { opacity: 1; transform: translateX(0); }
+}
+
+.result-item:last-child { border-bottom: none; }
+
+.result-idx {
+font-family: ‘Share Tech Mono’, monospace;
+font-size: 0.65rem;
+color: var(–dim);
+padding-top: 2px;
+min-width: 24px;
+}
+
+.result-content { flex: 1; }
+
+.result-value {
+font-family: ‘Share Tech Mono’, monospace;
+font-size: 0.82rem;
+color: var(–success);
+word-break: break-all;
+letter-spacing: 0.03em;
+}
+
+.result-value a {
+color: var(–accent);
+text-decoration: none;
+}
+
+.result-value a:hover { text-decoration: underline; }
+
+.result-time {
+font-family: ‘Share Tech Mono’, monospace;
+font-size: 0.6rem;
+color: var(–dim);
+margin-top: 4px;
+}
+
+.copy-btn {
+flex-shrink: 0;
+padding: 4px 8px;
+font-size: 0.6rem;
+letter-spacing: 0.1em;
+border: 1px solid var(–border);
+background: transparent;
+color: var(–dim);
+cursor: pointer;
+font-family: ‘Share Tech Mono’, monospace;
+transition: all 0.2s;
+}
+
+.copy-btn:hover { border-color: var(–accent); color: var(–accent); }
+.copy-btn::before { display: none; }
+
+/* Stats row */
+.stats {
+width: 100%;
+max-width: 600px;
+display: grid;
+grid-template-columns: repeat(3, 1fr);
+gap: 8px;
+margin-top: 10px;
+}
+
+.stat-box {
+background: var(–panel);
+border: 1px solid var(–border);
+padding: 10px 12px;
+}
+
+.stat-val {
+font-family: ‘Share Tech Mono’, monospace;
+font-size: 1.4rem;
+color: var(–accent);
+line-height: 1;
+}
+
+.stat-lbl {
+font-size: 0.65rem;
+color: var(–dim);
+letter-spacing: 0.1em;
+text-transform: uppercase;
+margin-top: 4px;
+}
+
+/* Highlight flash on scan */
+.flash {
+position: absolute;
+inset: 0;
+background: var(–success);
+opacity: 0;
+z-index: 16;
+pointer-events: none;
+transition: opacity 0.05s;
+}
+
+.flash.go { opacity: 0.25; }
+</style>
+
+</head>
+<body>
+
+<header>
+  <div class="logo">
+    <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <rect x="2" y="2" width="14" height="14" stroke="#00e5ff" stroke-width="1.5"/>
+      <rect x="5" y="5" width="8" height="8" fill="#00e5ff" opacity="0.3"/>
+      <rect x="20" y="2" width="14" height="14" stroke="#00e5ff" stroke-width="1.5"/>
+      <rect x="23" y="5" width="8" height="8" fill="#00e5ff" opacity="0.3"/>
+      <rect x="2" y="20" width="14" height="14" stroke="#00e5ff" stroke-width="1.5"/>
+      <rect x="5" y="23" width="8" height="8" fill="#00e5ff" opacity="0.3"/>
+      <rect x="20" y="20" width="6" height="6" fill="#00e5ff" stroke="#00e5ff" stroke-width="1"/>
+      <rect x="28" y="20" width="6" height="6" fill="#00e5ff" opacity="0.4"/>
+      <rect x="20" y="28" width="6" height="6" fill="#00e5ff" opacity="0.4"/>
+      <rect x="28" y="28" width="6" height="6" fill="#00e5ff"/>
+    </svg>
+  </div>
+  <div>
+    <h1>QR <span>SCAN</span></h1>
+    <div class="subtitle">SISTEMA DI LETTURA CODICI — v2.1</div>
+  </div>
+</header>
+
+<!-- Viewport -->
+
+<div class="viewport-wrapper" id="viewport">
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="canvas" style="display:none"></canvas>
+
+  <div class="corners">
+    <div class="corner tl"></div>
+    <div class="corner tr"></div>
+    <div class="corner bl"></div>
+    <div class="corner br"></div>
+  </div>
+  <div class="target"></div>
+  <div class="flash" id="flash"></div>
+
+  <div class="placeholder" id="placeholder">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <rect x="4" y="4" width="24" height="24" stroke="white" stroke-width="2"/>
+      <rect x="9" y="9" width="14" height="14" fill="white"/>
+      <rect x="36" y="4" width="24" height="24" stroke="white" stroke-width="2"/>
+      <rect x="41" y="9" width="14" height="14" fill="white"/>
+      <rect x="4" y="36" width="24" height="24" stroke="white" stroke-width="2"/>
+      <rect x="9" y="41" width="14" height="14" fill="white"/>
+      <rect x="36" y="36" width="10" height="10" fill="white"/>
+      <rect x="54" y="36" width="10" height="10" fill="white" opacity="0.5"/>
+      <rect x="36" y="54" width="10" height="10" fill="white" opacity="0.5"/>
+      <rect x="54" y="54" width="10" height="10" fill="white"/>
+    </svg>
+    <p>PREMI "AVVIA CAMERA"<br>PER INIZIARE LA SCANSIONE</p>
+  </div>
+</div>
+
+<!-- Camera select -->
+
+<div class="cam-select-wrap" id="camSelectWrap">
+  <select id="camSelect"></select>
+</div>
+
+<!-- Controls -->
+
+<div class="controls">
+  <button class="primary" id="btnStart">▶ AVVIA CAMERA</button>
+  <button class="danger" id="btnStop" disabled>■ FERMA</button>
+  <button id="btnClear" disabled>✕ PULISCI</button>
+</div>
+
+<!-- Status -->
+
+<div class="status-bar">
+  <div class="status-dot" id="statusDot"></div>
+  <div class="status-text" id="statusText">IN ATTESA — PREMI AVVIA PER INIZIARE</div>
+</div>
+
+<!-- Stats -->
+
+<div class="stats">
+  <div class="stat-box">
+    <div class="stat-val" id="statScans">0</div>
+    <div class="stat-lbl">Scansioni</div>
+  </div>
+  <div class="stat-box">
+    <div class="stat-val" id="statFPS">—</div>
+    <div class="stat-lbl">FPS analisi</div>
+  </div>
+  <div class="stat-box">
+    <div class="stat-val" id="statUniq">0</div>
+    <div class="stat-lbl">Unici</div>
+  </div>
+</div>
+
+<!-- Results -->
+
+<div class="result-panel" id="resultPanel">
+  <div class="result-header">
+    <span class="result-label">◆ RISULTATI SCANSIONE</span>
+    <span class="result-count" id="resultCount">0 codici</span>
+  </div>
+  <div class="result-list" id="resultList"></div>
+</div>
+
+<!-- jsQR via CDN -->
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+
+<script>
+const video      = document.getElementById('video');
+const canvas     = document.getElementById('canvas');
+const ctx        = canvas.getContext('2d', { willReadFrequently: true });
+const placeholder= document.getElementById('placeholder');
+const viewport   = document.getElementById('viewport');
+const flash      = document.getElementById('flash');
+const btnStart   = document.getElementById('btnStart');
+const btnStop    = document.getElementById('btnStop');
+const btnClear   = document.getElementById('btnClear');
+const statusDot  = document.getElementById('statusDot');
+const statusText = document.getElementById('statusText');
+const camSelectW = document.getElementById('camSelectWrap');
+const camSelect  = document.getElementById('camSelect');
+const resultPanel= document.getElementById('resultPanel');
+const resultList = document.getElementById('resultList');
+const resultCount= document.getElementById('resultCount');
+const statScans  = document.getElementById('statScans');
+const statFPS    = document.getElementById('statFPS');
+const statUniq   = document.getElementById('statUniq');
+
+let stream       = null;
+let animFrame    = null;
+let scanning     = false;
+let totalScans   = 0;
+let uniqueCodes  = new Set();
+let lastCodeTime = 0;
+let cooldown     = 1500; // ms tra due scan dello stesso codice
+let fpsFrames    = 0;
+let fpsTimer     = 0;
+let currentFPS   = 0;
+
+function setStatus(state, msg) {
+  statusDot.className = 'status-dot' + (state ? ' ' + state : '');
+  statusText.textContent = msg;
+}
+
+async function loadCameras() {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter(d => d.kind === 'videoinput');
+    camSelect.innerHTML = '';
+    cams.forEach((cam, i) => {
+      const opt = document.createElement('option');
+      opt.value = cam.deviceId;
+      opt.textContent = cam.label || `Camera ${i + 1}`;
+      camSelect.appendChild(opt);
+    });
+    // Prefer back camera
+    const backCam = cams.find(c => /back|rear|environment/i.test(c.label));
+    if (backCam) camSelect.value = backCam.deviceId;
+    if (cams.length > 1) camSelectW.classList.add('visible');
+  } catch(e) {}
+}
+
+async function startCamera() {
+  try {
+    setStatus('active', 'RICHIESTA ACCESSO CAMERA...');
+
+    const constraints = {
+      video: {
+        deviceId: camSelect.value ? { exact: camSelect.value } : undefined,
+        facingMode: camSelect.value ? undefined : { ideal: 'environment' },
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      }
+    };
+
+    stream = await navigator.mediaDevices.getUserMedia(constraints);
+    video.srcObject = stream;
+    await video.play();
+
+    await loadCameras();
+
+    placeholder.classList.add('hidden');
+    viewport.classList.add('active');
+    scanning = true;
+
+    btnStart.disabled = true;
+    btnStop.disabled  = false;
+    btnClear.disabled = false;
+    camSelect.disabled = false;
+
+    setStatus('active', 'SCANSIONE IN CORSO — INQUADRA UN QR CODE');
+    requestAnimationFrame(scanLoop);
+  } catch(e) {
+    setStatus('error', 'ERRORE: ' + (e.message || 'Accesso camera negato'));
+    placeholder.classList.remove('hidden');
+  }
+}
+
+function stopCamera() {
+  scanning = false;
+  if (animFrame) cancelAnimationFrame(animFrame);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  video.srcObject = null;
+
+  placeholder.classList.remove('hidden');
+  viewport.classList.remove('active');
+  viewport.classList.remove('found');
+
+  btnStart.disabled = false;
+  btnStop.disabled  = true;
+  setStatus('', 'CAMERA FERMATA');
+}
+
+function scanLoop(timestamp) {
+  if (!scanning) return;
+
+  // FPS counter
+  fpsFrames++;
+  if (timestamp - fpsTimer >= 1000) {
+    currentFPS = fpsFrames;
+    statFPS.textContent = fpsFrames;
+    fpsFrames = 0;
+    fpsTimer = timestamp;
+  }
+
+  if (video.readyState === video.HAVE_ENOUGH_DATA) {
+    canvas.width  = video.videoWidth;
+    canvas.height = video.videoHeight;
+    ctx.drawImage(video, 0, 0);
+
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const code = jsQR(imageData.data, imageData.width, imageData.height, {
+      inversionAttempts: 'dontInvert'
+    });
+
+    if (code) {
+      const now = Date.now();
+      const isDuplicate = uniqueCodes.has(code.data) && (now - lastCodeTime < cooldown);
+
+      if (!isDuplicate) {
+        lastCodeTime = now;
+        totalScans++;
+        uniqueCodes.add(code.data);
+        statScans.textContent = totalScans;
+        statUniq.textContent  = uniqueCodes.size;
+
+        addResult(code.data);
+        flashEffect();
+        viewport.classList.add('found');
+        setStatus('success', 'QR RILEVATO — ' + truncate(code.data, 50));
+
+        setTimeout(() => {
+          viewport.classList.remove('found');
+          setStatus('active', 'SCANSIONE IN CORSO — INQUADRA UN QR CODE');
+        }, 1200);
+      }
+    }
+  }
+
+  animFrame = requestAnimationFrame(scanLoop);
+}
+
+function flashEffect() {
+  flash.classList.add('go');
+  setTimeout(() => flash.classList.remove('go'), 120);
+}
+
+function truncate(str, max) {
+  return str.length > max ? str.slice(0, max) + '…' : str;
+}
+
+function isURL(str) {
+  try { return /^https?:\/\//i.test(str) || /^www\./i.test(str); } catch { return false; }
+}
+
+function addResult(value) {
+  resultPanel.classList.add('visible');
+  const count = resultList.children.length + 1;
+
+  const item = document.createElement('div');
+  item.className = 'result-item';
+
+  const displayValue = isURL(value)
+    ? `<a href="${value}" target="_blank" rel="noopener">${value}</a>`
+    : value;
+
+  const now = new Date();
+  const time = now.toLocaleTimeString('it-IT', { hour12: false });
+
+  item.innerHTML = `
+    <div class="result-idx">#${String(count).padStart(2,'0')}</div>
+    <div class="result-content">
+      <div class="result-value">${displayValue}</div>
+      <div class="result-time">${time} — ${value.length} caratteri</div>
+    </div>
+    <button class="copy-btn" onclick="copyText('${encodeURIComponent(value)}', this)">COPIA</button>
+  `;
+
+  resultList.insertBefore(item, resultList.firstChild);
+  resultCount.textContent = count + (count === 1 ? ' codice' : ' codici');
+}
+
+function copyText(encoded, btn) {
+  const text = decodeURIComponent(encoded);
+  navigator.clipboard.writeText(text).then(() => {
+    btn.textContent = 'OK ✓';
+    setTimeout(() => { btn.textContent = 'COPIA'; }, 1500);
+  }).catch(() => {
+    // fallback
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    btn.textContent = 'OK ✓';
+    setTimeout(() => { btn.textContent = 'COPIA'; }, 1500);
+  });
+}
+
+function clearResults() {
+  resultList.innerHTML = '';
+  resultPanel.classList.remove('visible');
+  resultCount.textContent = '0 codici';
+  totalScans = 0;
+  uniqueCodes.clear();
+  statScans.textContent = '0';
+  statUniq.textContent  = '0';
+}
+
+btnStart.addEventListener('click', startCamera);
+btnStop.addEventListener('click', stopCamera);
+btnClear.addEventListener('click', clearResults);
+
+camSelect.addEventListener('change', () => {
+  if (scanning) { stopCamera(); setTimeout(startCamera, 300); }
+});
+
+// Check support
+if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+  setStatus('error', 'ERRORE: Browser non supportato — usa Chrome/Firefox moderno');
+  btnStart.disabled = true;
+}
+</script>
+
+</body>
+</html>
